@@ -7,7 +7,7 @@ Built as a standalone plugin for any Hermes Agent user, with a zero-config emoti
 ## Features
 
 - **Floating VTuber Corner Overlay & Dockable Stage Pane**:
-  - Sits in any corner of Hermes Desktop (`bottom-right`, `bottom-left`, `top-right`, `top-left`) with a transparent WebGL canvas (`alpha: true`), framed on the character's upper-body bust (`bust`), waist-up (`waist`), or full body (`full`).
+  - Sits in any corner of Hermes Desktop (`bottom-right`, `bottom-left`, `top-right`, `top-left`) with a transparent WebGL canvas (`alpha: true`), framed on the character's upper-body bust (`bust`), waist-up (`waist`), or full body (`full`). The floating overlay is mounted at the app root rather than inside the status-bar lane, so it is never clipped, never collapses with the status bar, and a drag moves it 1:1 with the pointer from the point you grabbed.
   - Click-through background with interactive anatomical touch zones (`headpat`, `petting`, `cheek boop`, `hug`), drag-to-reposition on the avatar silhouette, `Shift+drag` or `Right-drag` smooth 360° 3D camera orbit, `Ctrl+drag` / `Middle-drag` / `Shift+wheel` camera pan (slide the view up, down and sideways to inspect any spot), scroll-wheel zoom, and a persistent hover Mini-HUD with one-click toggle to dock into a right-hand layout pane.
   - Also populates the `overlay` shell slot and `/vrm-avatar` Studio tab in the **Hermes Web Dashboard**.
 - **On-Demand VRM Download Catalog (4 Models) & Custom `.vrm` / `.glb` Upload**:

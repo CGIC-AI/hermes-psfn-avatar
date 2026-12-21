@@ -13,14 +13,13 @@
  *    events, plus automatic emotional continuity bridge when `psfn_lite` is installed.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   PALETTE_AREA,
   PANES_AREA,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
-  TITLEBAR_AREAS,
   TRANSCRIPT_DIRECTIVE_AREA,
   host,
   useValue,
@@ -44,6 +43,13 @@ import {
   type TouchStimulusKind,
 } from '../engine/interactions.ts';
 import { isRecord, validateLocalAvatarFile } from '../engine/load-avatar.ts';
+import {
+  clampOverlayOffset,
+  overlayOffsetBounds,
+  overlayOffsetFromDelta,
+  type OverlayCorner,
+  type OverlayOffset,
+} from '../engine/overlay-position.ts';
 import {
   MODEL_TUNING_RANGE,
   createStageRenderer,
@@ -755,7 +761,7 @@ function AvatarStageView({
   compactHud?: boolean;
   positionLocked?: boolean;
   onTogglePositionLock?: () => void;
-  onOverlayDragDelta?: (dx: number, dy: number, commit: boolean) => void;
+  onOverlayDragDelta?: (deltaX: number, deltaY: number, commit: boolean) => void;
 }) {
   const state = useControllerState(controller);
   const busy = useValue(host.state.busy);
@@ -978,7 +984,7 @@ function AvatarStageView({
       }
 
       if (start.mode === 'move-window' && canDragOverlay && onOverlayDragDelta) {
-        onOverlayDragDelta(totalDx, totalDy, false);
+        onOverlayDragDelta(e.clientX - start.x, e.clientY - start.y, false);
       }
     },
     [canDragOverlay, onOverlayDragDelta],
@@ -989,7 +995,12 @@ function AvatarStageView({
     if (!start || start.id !== e.pointerId) return;
     pointerStartRef.current = null;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
-  }, []);
+    // Commit where the overlay sits: a cancelled gesture must not leave the live preview
+    // offset dangling with nothing persisted.
+    if (start.mode === 'move-window' && canDragOverlay && onOverlayDragDelta) {
+      onOverlayDragDelta(start.lastX - start.x, start.lastY - start.y, true);
+    }
+  }, [canDragOverlay, onOverlayDragDelta]);
 
   const onRegionPointerUp = useCallback(
     (region: TouchRegion, e: React.PointerEvent) => {
@@ -1008,7 +1019,7 @@ function AvatarStageView({
       }
 
       if (start.mode === 'move-window' && canDragOverlay && onOverlayDragDelta) {
-        onOverlayDragDelta(deltaX, deltaY, true);
+        onOverlayDragDelta(e.clientX - start.x, e.clientY - start.y, true);
         return;
       }
 
@@ -1059,6 +1070,7 @@ function AvatarStageView({
         aria-label="3D VRM Companion Avatar"
         ref={canvasRef}
         style={{
+          backgroundColor: 'transparent',
           display: 'block',
           height: '100%',
           // Floating overlay: fade the bottom of the render out so the framing cut is not a hard edge.
@@ -1393,6 +1405,47 @@ function AvatarStageView({
   );
 }
 
+/**
+ * Render children into the app's React root (`#root`) instead of the status-bar
+ * chip. Status-bar items are dnd-kit sortable chips inside the bottom bar's flex
+ * lane: a fixed overlay there is trapped in that lane's coordinate box (offsets
+ * read as scaled), is clipped by the lane, and a pointer-drag on it starts a chip
+ * reorder (the avatar flies between the status-bar tabs). Appending to `#root` —
+ * the React root container, outside the lane and any transformed chrome — restores
+ * viewport-relative fixed positioning and keeps React's delegated events working
+ * (the node stays inside the root), so dragging tracks the pointer 1:1 and the
+ * avatar no longer collapses with the status bar. (react-dom's createPortal is
+ * unavailable: a disk plugin may only import @hermes/plugin-sdk, react and
+ * react/jsx-runtime.)
+ */
+function RootPortal({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  // useLayoutEffect (not useEffect): its cleanup must run in the commit's mutation
+  // phase, BEFORE React removes this node, so we can hand it back to its original
+  // parent. With a passive effect the node is already gone from the chip when React
+  // calls removeChild → DOMException (NotFoundError) in the error boundary.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const parent = el.parentNode;
+    const next = el.nextSibling;
+    const target = document.getElementById('root') ?? document.body;
+    target.appendChild(el);
+    return () => {
+      if (parent && parent.isConnected) {
+        parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+      } else {
+        el.parentNode?.removeChild(el);
+      }
+    };
+  }, []);
+  return (
+    <div ref={ref} style={{ display: 'contents' }}>
+      {children}
+    </div>
+  );
+}
+
 function StatusbarAndFloatingOverlay({
   controller,
   storage,
@@ -1411,23 +1464,35 @@ function StatusbarAndFloatingOverlay({
   const [positionLocked, setPositionLocked] = useState<boolean>(() =>
     readPersistent(storage, 'positionLocked', false),
   );
-  const [liveDelta, setLiveDelta] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [liveOffset, setLiveOffset] = useState<OverlayOffset | null>(null);
+  /** Offset the current drag gesture started from; null while no gesture is active. */
+  const dragBaseRef = useRef<OverlayOffset | null>(null);
 
   const widthPx = Math.round(215 * (state.scale || 1));
   const heightPx = Math.round(265 * (state.scale || 1));
 
-  const dx = dragOffset.x + liveDelta.x;
-  const dy = dragOffset.y + liveDelta.y;
-
-  // Default bottom is 148px so the avatar sits perched ABOVE the chat composer input bar, never covering it.
-  const anchorStyle: React.CSSProperties =
-    state.corner === 'bottom-left'
-      ? { left: `${16 + dx}px`, bottom: `${148 - dy}px` }
-      : state.corner === 'top-right'
-        ? { right: `${16 - dx}px`, top: `${46 + dy}px` }
-        : state.corner === 'top-left'
-          ? { left: `${16 + dx}px`, top: `${46 + dy}px` }
-          : { right: `${16 - dx}px`, bottom: `${148 - dy}px` };
+  // The overlay is anchored to a screen corner and offset by a persisted drag offset. A drag
+  // adds the pointer's travel to the offset the gesture started from, so it tracks the cursor
+  // 1:1 and keeps the grabbed point under it. Bounds are corner-aware.
+  const corner = state.corner as OverlayCorner;
+  const viewport = {
+    width: typeof window === 'undefined' ? widthPx + 32 : window.innerWidth,
+    height: typeof window === 'undefined' ? heightPx + 180 : window.innerHeight,
+    overlayWidth: widthPx,
+    overlayHeight: heightPx,
+  };
+  const offsetBounds = overlayOffsetBounds(viewport, corner);
+  const committedOffset = clampOverlayOffset(dragOffset, offsetBounds);
+  const previewOffset = clampOverlayOffset(liveOffset ?? committedOffset, offsetBounds);
+  const dx = previewOffset.x;
+  const dy = previewOffset.y;
+  const anchorStyle = state.corner === 'bottom-left'
+    ? { left: `${16 + dx}px`, bottom: `${148 - dy}px` }
+    : state.corner === 'top-right'
+      ? { right: `${16 - dx}px`, top: `${46 + dy}px` }
+      : state.corner === 'top-left'
+        ? { left: `${16 + dx}px`, top: `${46 + dy}px` }
+        : { right: `${16 - dx}px`, bottom: `${148 - dy}px` };
   const cycleMode = () => {
     const next =
       state.mode === 'floating' ? 'pane' : state.mode === 'pane' ? 'hidden' : 'floating';
@@ -1452,10 +1517,12 @@ function StatusbarAndFloatingOverlay({
       )}
 
       {renderOverlay && state.mode === 'floating' && (
+        <RootPortal>
         <div
           aria-label="Floating VTuber Avatar Overlay"
           style={{
             ...anchorStyle,
+            backgroundColor: 'transparent',
             height: `${heightPx}px`,
             pointerEvents: 'none',
             position: 'fixed',
@@ -1471,13 +1538,17 @@ function StatusbarAndFloatingOverlay({
             interactiveTouch
             onOverlayDragDelta={(deltaX, deltaY, commit) => {
               if (positionLocked) return;
+              // Grab-relative: add the pointer's total travel to the offset the gesture
+              // started from, so the grabbed point stays under the cursor.
+              const base = dragBaseRef.current ?? committedOffset;
+              const next = overlayOffsetFromDelta(base, { x: deltaX, y: deltaY }, offsetBounds);
               if (commit) {
-                const next = { x: dragOffset.x + deltaX, y: dragOffset.y + deltaY };
+                dragBaseRef.current = null;
                 setDragOffset(next);
-                setLiveDelta({ x: 0, y: 0 });
+                setLiveOffset(null);
                 writePersistent(storage, 'dragOffsetV2', next);
               } else {
-                setLiveDelta({ x: deltaX, y: deltaY });
+                setLiveOffset(next);
               }
             }}
             onTogglePositionLock={() => {
@@ -1490,6 +1561,7 @@ function StatusbarAndFloatingOverlay({
             positionLocked={positionLocked}
           />
         </div>
+        </RootPortal>
       )}
     </>
   );
@@ -2001,26 +2073,16 @@ const plugin = {
 
     ctx.registerMany([
       {
-        id: 'titlebar-overlay',
-        area: TITLEBAR_AREAS.right,
-        order: 95,
-        render: () => (
-          <StatusbarAndFloatingOverlay
-            controller={controller}
-            renderOverlay
-            showButton={false}
-            storage={ctx.storage}
-          />
-        ),
-      },
-      {
         id: 'statusbar-overlay',
+        // A single status-bar chip holds the mode toggle. The floating avatar is
+        // teleported to the app root (see RootPortal) so it is NOT a sortable chip
+        // and neither shares the bar's coordinate box nor collapses with it.
         area: STATUSBAR_AREAS.right,
         order: 115,
         render: () => (
           <StatusbarAndFloatingOverlay
             controller={controller}
-            renderOverlay={false}
+            renderOverlay
             showButton
             storage={ctx.storage}
           />

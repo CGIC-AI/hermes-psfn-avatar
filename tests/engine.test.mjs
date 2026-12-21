@@ -146,3 +146,40 @@ test('desktop/plugin.js and dashboard/dist/index.js bundles exist and stay under
   assert.equal(desktopSizeKb < 1024, true, `desktop/plugin.js is ${desktopSizeKb}KB`);
   assert.equal(dashboardSizeKb < 1024, true, `dashboard/dist/index.js is ${dashboardSizeKb}KB`);
 });
+
+test('floating overlay drag moves 1:1 with the pointer from the grab point in every corner', async () => {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `export * from './src/engine/overlay-position.ts';`,
+      resolveDir: ROOT,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
+  const viewport = { width: 1920, height: 1020, overlayWidth: 323, overlayHeight: 398 };
+  const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+
+  // A delta must move the overlay by exactly the pixels the pointer travelled — that is what
+  // keeps the grabbed point under the cursor (the old absolute model jumped to the center).
+  const delta = { x: 10, y: -12 };
+  for (const corner of corners) {
+    const bounds = mod.overlayOffsetBounds(viewport, corner);
+    const start = mod.clampOverlayOffset({ x: 0, y: 0 }, bounds);
+    const moved = mod.overlayOffsetFromDelta(start, delta, bounds);
+    assert.equal(moved.x - start.x, delta.x, `${corner} x travels with the pointer`);
+    assert.equal(moved.y - start.y, delta.y, `${corner} y travels with the pointer`);
+    assert.deepEqual(moved, mod.clampOverlayOffset({ x: start.x + delta.x, y: start.y + delta.y }, bounds));
+  }
+
+  // A long drag stops at the on-screen bounds instead of leaving the viewport.
+  for (const corner of corners) {
+    const bounds = mod.overlayOffsetBounds(viewport, corner);
+    const moved = mod.overlayOffsetFromDelta({ x: 0, y: 0 }, { x: 5000, y: -5000 }, bounds);
+    assert.ok(moved.x >= bounds.min.x && moved.x <= bounds.max.x, `${corner} x stays in bounds`);
+    assert.ok(moved.y >= bounds.min.y && moved.y <= bounds.max.y, `${corner} y stays in bounds`);
+  }
+});
