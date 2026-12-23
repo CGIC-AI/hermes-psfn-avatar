@@ -1,5 +1,5 @@
 name: hermes-psfn-avatar
-version: "0.1.0"
+version: "0.1.1"
 description: "3D VRM VTuber & companion avatar overlay for Hermes Desktop and Web Dashboard: transparent corner half-torso 3D stage with Three.js + @pixiv/three-vrm, 42 baked ARDY humanoid motion clips, 27 GoEmotions mood performances, lip-sync, touch reactions, and optional PSFN Lite continuous emotional-state bridge."
 author: "axAilotl"
 license: "MIT"
